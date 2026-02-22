@@ -1,633 +1,708 @@
-index.html
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  CheckCircle2, Circle, Plus, Trash2, Archive, 
-  Languages, BookOpen, X, Check, ArrowRightLeft,
-  GraduationCap, ListChecks, Play, Pause, RotateCcw, 
-  Settings2, Coffee, Brain, Target, Timer, FileText,
-  Maximize2, Minimize2, Cloud, Moon, Sun, Volume2, 
-  Radio, Music, VolumeX, ChevronLeft, ChevronRight
-} from 'lucide-react';
-
-// --- FIREBASE ИМПОРТЫ ---
-import { initializeApp } from "firebase/app";
-import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "firebase/auth";
-import { getFirestore, doc, setDoc, onSnapshot } from "firebase/firestore";
-
-// --- FIREBASE ИНИЦИАЛИЗАЦИЯ ---
-const firebaseConfig = JSON.parse(__firebase_config);
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const db = getFirestore(app);
-const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
-
-// --- Стили для Apple Liquid Glass ---
-const glassPanel = "bg-white/40 dark:bg-slate-800/40 backdrop-blur-2xl border border-white/50 dark:border-slate-700/50 shadow-[0_8px_32px_0_rgba(31,38,135,0.1)] dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] rounded-3xl";
-const glassInput = "bg-white/30 dark:bg-slate-900/40 backdrop-blur-md border border-white/40 dark:border-slate-700/50 shadow-inner rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-400/50 dark:focus:ring-blue-500/50 transition-all placeholder-gray-500 dark:placeholder-slate-400 text-gray-800 dark:text-slate-100 disabled:opacity-50";
-const glassButton = "bg-white/40 dark:bg-slate-800/50 hover:bg-white/60 dark:hover:bg-slate-700/50 backdrop-blur-md border border-white/50 dark:border-slate-600/50 shadow-sm rounded-2xl transition-all active:scale-95 flex items-center justify-center disabled:opacity-50 disabled:active:scale-100 disabled:cursor-not-allowed text-gray-700 dark:text-slate-200";
-
-// --- Встроенная озвучка браузера (TTS) ---
-const playNativeTTS = (text) => {
-  if ('speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'de-DE'; 
-    utterance.rate = 0.9;     
-    window.speechSynthesis.speak(utterance);
-  } else {
-    console.error("TTS не поддерживается в этом браузере");
-  }
-};
-
-// --- Звуковой сигнал таймера ---
-const playDing = () => {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gainNode = ctx.createGain();
-    osc.connect(gainNode);
-    gainNode.connect(ctx.destination);
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime); 
-    osc.frequency.exponentialRampToValueAtTime(440, ctx.currentTime + 1); 
-    gainNode.gain.setValueAtTime(1, ctx.currentTime);
-    gainNode.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 1);
-  } catch (e) {
-    console.log("Audio API not supported");
-  }
-};
-
-// --- РАДИО СТАНЦИИ ---
-const RADIO_STATIONS = [
-  { id: 'lofi', name: 'Lo-Fi Beats', desc: 'Chillhop & Study', url: 'https://streams.ilovemusic.de/iloveradio17.mp3' },
-  { id: 'classical', name: 'Classic Focus', desc: 'Symphony & Piano', url: 'https://stream.wqxr.org/wqxr' },
-  { id: 'ambient', name: 'Deep Ambient', desc: 'Groove Salad', url: 'https://ice1.somafm.com/groovesalad-128-mp3' }
-];
-
-// --- КОМПОНЕНТ: КОЛЬЦА АКТИВНОСТИ ---
-const ActivityRings = ({ tasksPercent, wordsPercent }) => {
-  const r1 = 38; const c1 = 2 * Math.PI * r1;
-  const r2 = 26; const c2 = 2 * Math.PI * r2;
-  
-  return (
-    <div className="relative w-24 h-24 flex items-center justify-center">
-      <svg width="100" height="100" className="transform -rotate-90 filter drop-shadow-md">
-        <circle cx="50" cy="50" r={r1} stroke="rgba(128,128,128,0.2)" strokeWidth="8" fill="none" />
-        <circle cx="50" cy="50" r={r2} stroke="rgba(128,128,128,0.2)" strokeWidth="8" fill="none" />
-        <circle cx="50" cy="50" r={r1} stroke="#3b82f6" strokeWidth="8" fill="none" strokeDasharray={c1} strokeDashoffset={c1 - (Math.min(tasksPercent, 100)/100)*c1} strokeLinecap="round" className="transition-all duration-1000 ease-out" />
-        <circle cx="50" cy="50" r={r2} stroke="#a855f7" strokeWidth="8" fill="none" strokeDasharray={c2} strokeDashoffset={c2 - (Math.min(wordsPercent, 100)/100)*c2} strokeLinecap="round" className="transition-all duration-1000 ease-out" />
-      </svg>
-      <Target className="absolute text-gray-400 opacity-50" size={16} />
-    </div>
-  );
-};
-
-export default function App() {
-  const [isDarkMode, setIsDarkMode] = useState(() => localStorage.getItem('glass-theme') === 'dark');
-  const [user, setUser] = useState(null);
-  const [syncId] = useState('koresh'); 
-  const [isSyncing, setIsSyncing] = useState(true);
-  const writeTimeoutRef = useRef(null);
-  const isWritingRef = useRef(false);
-
-  const [tasks, setTasks] = useState([]);
-  const [words, setWords] = useState([]);
-  const [notes, setNotes] = useState([]);
-
-  // Локальные цитаты
-  const quotes = [
-    { text: "Секрет продвижения вперед в том, чтобы начать.", author: "Марк Твен" },
-    { text: "Не ждите. Время никогда не будет 'идеальным'.", author: "Наполеон Хилл" },
-    { text: "Сделай сегодня то, за что завтра скажешь себе спасибо.", author: "Шон Патрик Флэнери" },
-    { text: "Если вы проходите через ад, продолжайте идти.", author: "Уинстон Черчилль" },
-    { text: "Успех — это сумма небольших усилий, повторяющихся изо дня в день.", author: "Роберт Кольер" },
-    { text: "Единственный способ сделать выдающуюся работу — искренне любить то, что делаешь.", author: "Стив Джобс" },
-    { text: "Ваше время ограничено, не тратьте его, живя чужой жизнью.", author: "Стив Джобс" }
-  ];
-  const dayIndex = Math.floor(Date.now() / (1000 * 60 * 60 * 24)) % quotes.length;
-  const dailyQuote = quotes[dayIndex];
-
-  const [expandedPanel, setExpandedPanel] = useState(null); 
-  const [newTask, setNewTask] = useState('');
-  const [animatingTasks, setAnimatingTasks] = useState([]);
-  const [showCompleted, setShowCompleted] = useState(false);
-
-  const [germanInput, setGermanInput] = useState('');
-  const [russianInput, setRussianInput] = useState('');
-  const [germanTab, setGermanTab] = useState('practice'); 
-  const [isFlipped, setIsFlipped] = useState(false);
-  const [sessionReviewed, setSessionReviewed] = useState(0); 
-  const [isSpeaking, setIsSpeaking] = useState(false);
-
-  // --- СОСТОЯНИЯ: POMODORO & RADIO ---
-  const [timerTime, setTimerTime] = useState(25 * 60);
-  const [isTimerActive, setIsTimerActive] = useState(false);
-  const [timerMode, setTimerMode] = useState('work'); 
-  const [isTimerExpanded, setIsTimerExpanded] = useState(false);
-  
-  const [stationIndex, setStationIndex] = useState(0);
-  const [isRadioPlaying, setIsRadioPlaying] = useState(false);
-  const [radioVolume, setRadioVolume] = useState(0.4);
-  const audioRef = useRef(null);
-
-  const [activeNoteId, setActiveNoteId] = useState(null);
-  const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
-
-  // 1. АВТОРИЗАЦИЯ FIREBASE
-  useEffect(() => {
-    const initAuth = async () => {
-      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-        await signInWithCustomToken(auth, __initial_auth_token);
-      } else {
-        await signInAnonymously(auth);
-      }
-    };
-    initAuth();
-    onAuthStateChanged(auth, setUser);
-  }, []);
-
-  // 2. СИНХРОНИЗАЦИЯ С ОБЛАКОМ
-  useEffect(() => {
-    if (!user || !syncId) return;
-    setIsSyncing(true);
-    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'liquid_brain', syncId);
-    const unsubscribe = onSnapshot(docRef, (snap) => {
-      if (isWritingRef.current) return;
-      if (snap.exists()) {
-        const data = snap.data();
-        if (data.tasks) setTasks(data.tasks);
-        if (data.words) setWords(data.words);
-        if (data.notes) {
-          setNotes(data.notes);
-          if (!activeNoteId && data.notes.length > 0) setActiveNoteId(data.notes[0].id);
-        }
-      }
-      setIsSyncing(false);
-    }, () => setIsSyncing(false));
-    return () => unsubscribe();
-  }, [user]);
-
-  const syncToCloud = (data) => {
-    isWritingRef.current = true;
-    if (writeTimeoutRef.current) clearTimeout(writeTimeoutRef.current);
-    writeTimeoutRef.current = setTimeout(async () => {
-      const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'liquid_brain', syncId);
-      await setDoc(docRef, data, { merge: true });
-      setTimeout(() => { isWritingRef.current = false; }, 800);
-    }, 500); 
-  };
-
-  // Эффект параллакса мыши
-  useEffect(() => {
-    const handleMouseMove = (e) => {
-      const x = (e.clientX / window.innerWidth) * 2 - 1;
-      const y = (e.clientY / window.innerHeight) * 2 - 1;
-      setMousePos({ x, y });
-    };
-    window.addEventListener('mousemove', handleMouseMove);
-    return () => window.removeEventListener('mousemove', handleMouseMove);
-  }, []);
-
-  // --- ЛОГИКА ТАЙМЕРА И РАДИО ---
-  useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.volume = radioVolume;
-    }
-  }, [radioVolume]);
-
-  useEffect(() => {
-    let interval = null;
-    if (isTimerActive && timerTime > 0) {
-      interval = setInterval(() => setTimerTime(t => t - 1), 1000);
-    } else if (timerTime === 0 && isTimerActive) {
-      setIsTimerActive(false);
-      playDing();
-    }
-    return () => clearInterval(interval);
-  }, [isTimerActive, timerTime, isRadioPlaying]);
-
-  // Возобновление/Остановка аудио при смене станции
-  useEffect(() => {
-    if (audioRef.current) {
-      if (isRadioPlaying) {
-        audioRef.current.play().catch(e => console.log("Autoplay prevented:", e));
-      }
-    }
-  }, [stationIndex]);
-
-  const formatTime = (s) => `${Math.floor(s/60).toString().padStart(2,'0')}:${(s%60).toString().padStart(2,'0')}`;
-
-  const setTimerPreset = (minutes, mode) => {
-    setTimerTime(minutes * 60);
-    setTimerMode(mode);
-    setIsTimerActive(false);
-  };
-
-  const toggleTimer = () => {
-    const newState = !isTimerActive;
-    setIsTimerActive(newState);
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Liquid Brain | Твой второй мозг</title>
     
-    // Включаем радио только при старте "Работы", если оно не включено
-    if (newState && timerMode === 'work' && !isRadioPlaying) {
-      toggleRadio(true);
-    } 
-  };
+    <!-- Tailwind CSS (Подтягивает стили на лету) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = { darkMode: 'class' };
+    </script>
 
-  const toggleRadio = (forceState) => {
-    const nextState = forceState !== undefined ? forceState : !isRadioPlaying;
-    setIsRadioPlaying(nextState);
-    if (nextState && audioRef.current) {
-      audioRef.current.play().catch(e => console.log("Autoplay prevented:", e));
-    } else if (!nextState && audioRef.current) {
-      audioRef.current.pause();
-    }
-  };
+    <!-- React и ReactDOM (Основа приложения) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Иконки Lucide -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/lucide-react@0.344.0/dist/umd/lucide-react.min.js"></script>
 
-  const nextStation = () => setStationIndex((prev) => (prev + 1) % RADIO_STATIONS.length);
-  const prevStation = () => setStationIndex((prev) => (prev - 1 + RADIO_STATIONS.length) % RADIO_STATIONS.length);
+    <!-- Firebase (Совместимая UMD-версия для работы в браузере) -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 
-  const handleSpeak = (e, text) => {
-    e.stopPropagation();
-    if (isSpeaking) return;
-    setIsSpeaking(true);
-    playNativeTTS(text);
-    setTimeout(() => setIsSpeaking(false), 2000);
-  };
+    <!-- Babel (Транслятор React/JSX кода для браузера) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
-  // --- ЛОГИКА TO-DO ---
-  const addTask = (e) => {
-    e.preventDefault(); if (!newTask.trim()) return;
-    const updated = [{ id: Date.now(), text: newTask, completed: false }, ...tasks];
-    setTasks(updated); syncToCloud({ tasks: updated }); setNewTask('');
-  };
-  const toggleTask = (id) => {
-    setAnimatingTasks([...animatingTasks, id]);
-    setTimeout(() => {
-      const updated = tasks.map(t => t.id === id ? { ...t, completed: !t.completed } : t);
-      setTasks(updated); syncToCloud({ tasks: updated });
-      setAnimatingTasks(prev => prev.filter(tid => tid !== id));
-    }, 300);
-  };
-  const deleteTask = (id) => {
-    const updated = tasks.filter(t => t.id !== id);
-    setTasks(updated); syncToCloud({ tasks: updated });
-  };
+    <style>
+        /* Базовые стили для сброса */
+        body, html { margin: 0; padding: 0; background-color: #f6f8fd; }
+    </style>
+</head>
+<body>
+    <!-- Контейнер, куда React отрисует наш сайт -->
+    <div id="root"></div>
 
-  // --- ЛОГИКА НЕМЕЦКОГО ---
-  const deleteWord = (id) => {
-    const updated = words.filter(w => w.id !== id);
-    setWords(updated); syncToCloud({ words: updated });
-  };
-  const addWord = (e) => {
-    e.preventDefault();
-    if (!germanInput.trim() || !russianInput.trim()) return;
-    const updated = [{ id: Date.now(), de: germanInput, ru: russianInput, mastery: 0, nextReview: Date.now() }, ...words];
-    setWords(updated); syncToCloud({ words: updated });
-    setGermanInput(''); setRussianInput('');
-  };
-  const handleCardResult = (knewIt) => {
-    setIsFlipped(false);
-    setTimeout(() => {
-      if (!activeWord) return;
-      const intervals = [0, 1, 3, 7, 14, 30];
-      const newMastery = knewIt ? Math.min((activeWord.mastery || 0) + 1, 5) : 0;
-      const nextReview = Date.now() + (intervals[newMastery] * 24 * 60 * 60 * 1000);
-      const updated = words.map(w => w.id === activeWord.id ? { ...w, mastery: newMastery, nextReview } : w);
-      setWords(updated); syncToCloud({ words: updated });
-      if (knewIt) setSessionReviewed(prev => prev + 1);
-    }, 150);
-  };
-
-  // --- ЛОГИКА ЗАМЕТОК ---
-  const deleteNote = (id) => {
-    const updated = notes.filter(n => n.id !== id);
-    setNotes(updated); syncToCloud({ notes: updated });
-    if (activeNoteId === id) setActiveNoteId(updated[0]?.id || null);
-  };
-  const addNote = () => {
-    const n = { id: Date.now(), title: 'Новая заметка', content: '', date: Date.now() };
-    const updated = [n, ...notes]; setNotes(updated); setActiveNoteId(n.id); syncToCloud({ notes: updated });
-  };
-  const updateNote = (id, field, value) => {
-    const updated = notes.map(n => n.id === id ? { ...n, [field]: value, date: Date.now() } : n);
-    setNotes(updated); syncToCloud({ notes: updated });
-  };
-
-  const activeTasks = tasks.filter(t => !t.completed);
-  const completedTasks = tasks.filter(t => t.completed);
-  const wordsToReview = words.filter(w => !w.nextReview || w.nextReview <= Date.now());
-  const activeWord = wordsToReview[0];
-  const activeNote = notes.find(n => n.id === activeNoteId);
-
-  const getPanelStyle = (id) => expandedPanel === id ? "fixed inset-4 sm:inset-8 z-[100] bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl rounded-3xl p-6 flex flex-col shadow-2xl overflow-hidden" : `${glassPanel} w-full flex flex-col p-6 overflow-hidden relative transition-all duration-300`;
-
-  return (
-    <div className={`min-h-screen font-sans relative overflow-x-hidden flex flex-col items-center py-6 px-4 sm:px-8 transition-colors duration-500 ${isDarkMode ? 'dark bg-slate-950 text-slate-100' : 'bg-[#f6f8fd] text-gray-800'}`}>
-      
-      {/* BACKGROUND */}
-      <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none opacity-40 dark:opacity-20 animate-hue">
-        <div className="absolute top-0 left-0 w-full h-full bg-gradient-to-br from-blue-400 via-purple-400 to-teal-300 blur-[120px]"></div>
-      </div>
-
-      <style>{`
-        @keyframes hue { 0% { filter: hue-rotate(0deg); } 100% { filter: hue-rotate(360deg); } }
-        .animate-hue { animation: hue 30s linear infinite; }
-        ::-webkit-scrollbar { width: 6px; }
-        ::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.1); border-radius: 10px; }
-        .dark ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); }
-        .perspective-1000 { perspective: 1000px; }
-        .transform-style-3d { transform-style: preserve-3d; }
-        .backface-hidden { backface-visibility: hidden; }
-        .rotate-y-180 { transform: rotateY(180deg); }
+    <script type="text/babel">
+        // Вытягиваем нужные хуки из глобального React
+        const { useState, useEffect, useRef } = React;
         
-        /* Эквалайзер для радио */
-        @keyframes wave {
-          0%, 100% { height: 4px; }
-          50% { height: 16px; }
+        // Вытягиваем все иконки из загруженной библиотеки Lucide
+        const { 
+          CheckCircle2, Circle, Plus, Trash2, Archive, 
+          Languages, BookOpen, X, Check, ArrowRightLeft,
+          GraduationCap, ListChecks, Play, Pause, RotateCcw, 
+          Settings2, Coffee, Brain, Target, Timer, FileText,
+          Maximize2, Minimize2, Cloud, Moon, Sun, Volume2, 
+          Radio, Music, VolumeX, ChevronLeft, ChevronRight
+        } = window.lucideReact;
+
+        // ============================================================================
+        // FIREBASE ИНИЦИАЛИЗАЦИЯ
+        // ============================================================================
+        
+        // Пытаемся получить конфиг из окружения платформы, 
+        // если его нет (например, запуск локально) - используем заглушку, 
+        // куда ты вставишь свои ключи при релизе.
+        const firebaseConfig = typeof __firebase_config !== 'undefined' 
+            ? JSON.parse(__firebase_config) 
+            : {
+                apiKey: "ВСТАВЬ_СЮДА_API_KEY",
+                authDomain: "ВСТАВЬ_СЮДА_AUTH_DOMAIN",
+                projectId: "ВСТАВЬ_СЮДА_PROJECT_ID",
+                storageBucket: "ВСТАВЬ_СЮДА_STORAGE_BUCKET",
+                messagingSenderId: "ВСТАВЬ_СЮДА_MESSAGING_SENDER_ID",
+                appId: "ВСТАВЬ_СЮДА_APP_ID"
+            };
+
+        // Инициализация (проверяем, чтобы не инициализировать дважды)
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
         }
-        .animate-wave { animation: wave 1s infinite ease-in-out; }
-        .animate-wave:nth-child(2) { animation-delay: 0.2s; }
-        .animate-wave:nth-child(3) { animation-delay: 0.4s; }
-        .animate-wave:nth-child(4) { animation-delay: 0.1s; }
-      `}</style>
+        
+        const auth = firebase.auth();
+        const db = firebase.firestore();
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
 
-      {/* DASHBOARD */}
-      <div className={`w-full max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between bg-white/30 dark:bg-slate-800/40 backdrop-blur-md border border-white/50 dark:border-slate-700/50 shadow-sm rounded-3xl p-4 sm:px-8 mb-6 z-10 gap-4 ${expandedPanel ? 'hidden' : ''}`}>
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 bg-white dark:bg-slate-800 rounded-2xl shadow-lg flex items-center justify-center overflow-hidden border-2 border-white/80 dark:border-slate-600 p-0.5 relative group">
-             <img 
-                src="./koresh.jpg" 
-                className="w-full h-full object-contain rounded-xl"
-                onError={(e) => { e.target.onerror = null; e.target.src = 'https://placehold.co/100x100/ffffff/e11d48?text=KORESH'; }} 
-                alt="Koresh" 
-             />
-          </div>
-          <div>
-            <h1 className="text-sm font-bold text-gray-800 dark:text-slate-100 italic leading-tight max-w-xs sm:max-w-md">«{dailyQuote.text}»</h1>
-            <p className="text-xs text-gray-500 mt-1">— {dailyQuote.author} • ID: {syncId}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-4">
-          <button onClick={() => {
-            const newMode = !isDarkMode;
-            setIsDarkMode(newMode);
-            localStorage.setItem('glass-theme', newMode ? 'dark' : 'light');
-          }} className="w-10 h-10 rounded-full bg-white/40 dark:bg-slate-800/60 border border-white/50 flex items-center justify-center transition-transform hover:scale-110">
-            {isDarkMode ? <Sun size={18} /> : <Moon size={18} />}
-          </button>
-          <div className="flex items-center gap-6 bg-white/20 dark:bg-slate-800/30 p-2 pr-6 rounded-3xl border border-white/40">
-            <ActivityRings tasksPercent={(completedTasks.length / 5) * 100} wordsPercent={(sessionReviewed / 20) * 100} />
-            <div className="text-xs font-semibold">
-              <div className="text-blue-600">Задачи: {completedTasks.length}/5</div>
-              <div className="text-purple-600 mt-1">Слова: {sessionReviewed}/20</div>
-            </div>
-          </div>
-        </div>
-      </div>
+        // Создаем обертки (wrappers) для функций Firebase, 
+        // чтобы код приложения работал точно так же, как и при сборщике Vite
+        const signInAnonymously = (a) => a.signInAnonymously();
+        const signInWithCustomToken = (a, t) => a.signInWithCustomToken(t);
+        const onAuthStateChanged = (a, cb) => a.onAuthStateChanged(cb);
+        const doc = (database, ...paths) => database.doc(paths.join('/'));
+        const setDoc = (ref, data, opts) => ref.set(data, opts);
+        const onSnapshot = (ref, cb, err) => ref.onSnapshot(cb, err);
 
-      {/* MAIN GRID */}
-      <div className={`w-full max-w-7xl mx-auto flex-1 grid grid-cols-1 lg:grid-cols-2 gap-6 z-10 ${expandedPanel ? 'hidden' : 'mb-6'}`}>
-        {/* TO DO */}
-        <div className={glassPanel + " p-6 flex flex-col h-[500px]"}>
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-2xl font-bold flex items-center gap-3"><ListChecks className="text-blue-500" /> План на день</h2>
-            <div className="flex gap-2">
-               <button onClick={() => setShowCompleted(true)} className={glassButton + " px-4 py-2 text-sm"}><Archive size={16} className="mr-2" /> Архив</button>
-               <button onClick={() => setExpandedPanel(expandedPanel === 'todo' ? null : 'todo')} className={glassButton + " w-10 h-10"}><Maximize2 size={18} /></button>
+        // ============================================================================
+        // КОД ПРИЛОЖЕНИЯ
+        // ============================================================================
+
+        // --- Стили для Apple Liquid Glass ---
+        const glassPanel = "bg-white/40 dark:bg-slate-800/40 backdrop-blur-2xl border border-white/50 dark:border-slate-700/50 shadow-[0_8px_32px_0_rgba(31,38,135,0.1)] dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] rounded-3xl";
+        const glassInput = "bg-white/30 dark:bg-slate-900/40 backdrop-blur-md border border-white/40 dark:border-slate-700/50 shadow-inner rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-400/50 dark:focus:ring-blue-500/50 transition-all placeholder-gray-500 dark:placeholder-slate-400 text-gray-800 dark:text-slate-100 disabled:opacity-50";
+        const glassButton = "bg-white/40 dark:bg-slate-800/50 hover:bg-white/60 dark:hover:bg-slate-700/50 backdrop-blur-md border border-white/50 dark:border-slate-600/50 shadow-sm rounded-2xl transition-all active:scale-95 flex items-center justify-center disabled:opacity-50 disabled:active:scale-100 disabled:cursor-not-allowed text-gray-700 dark:text-slate-200";
+
+        // --- Встроенная озвучка браузера (TTS) ---
+        const playNativeTTS = (text) => {
+          if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'de-DE'; 
+            utterance.rate = 0.9;     
+            window.speechSynthesis.speak(utterance);
+          } else {
+            console.error("TTS не поддерживается в этом браузере");
+          }
+        };
+
+        // --- Звуковой сигнал таймера ---
+        const playDing = () => {
+          try {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            const gainNode = ctx.createGain();
+            osc.connect(gainNode);
+            gainNode.connect(ctx.destination);
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, ctx.currentTime); 
+            osc.frequency.exponentialRampToValueAtTime(440, ctx.currentTime + 1); 
+            gainNode.gain.setValueAtTime(1, ctx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1);
+            osc.start(ctx.currentTime);
+            osc.stop(ctx.currentTime + 1);
+          } catch (e) {
+            console.log("Audio API not supported");
+          }
+        };
+
+        // --- РАДИО СТАНЦИИ ---
+        const RADIO_STATIONS = [
+          { id: 'lofi', name: 'Lo-Fi Beats', desc: 'Chillhop & Study', url: 'https://streams.ilovemusic.de/iloveradio17.mp3' },
+          { id: 'classical', name: 'Classic Focus', desc: 'Symphony & Piano', url: 'https://stream.wqxr.org/wqxr' },
+          { id: 'ambient', name: 'Deep Ambient', desc: 'Groove Salad', url: 'https://ice1.somafm.com/groovesalad-128-mp3' }
+        ];
+
+        // --- КОМПОНЕНТ: КОЛЬЦА АКТИВНОСТИ ---
+        const ActivityRings = ({ tasksPercent, wordsPercent }) => {
+          const r1 = 38; const c1 = 2 * Math.PI * r1;
+          const r2 = 26; const c2 = 2 * Math.PI * r2;
+          
+          return (
+            <div className="relative w-24 h-24 flex items-center justify-center">
+              <svg width="100" height="100" className="transform -rotate-90 filter drop-shadow-md">
+                <circle cx="50" cy="50" r={r1} stroke="rgba(128,128,128,0.2)" strokeWidth="8" fill="none" />
+                <circle cx="50" cy="50" r={r2} stroke="rgba(128,128,128,0.2)" strokeWidth="8" fill="none" />
+                <circle cx="50" cy="50" r={r1} stroke="#3b82f6" strokeWidth="8" fill="none" strokeDasharray={c1} strokeDashoffset={c1 - (Math.min(tasksPercent, 100)/100)*c1} strokeLinecap="round" className="transition-all duration-1000 ease-out" />
+                <circle cx="50" cy="50" r={r2} stroke="#a855f7" strokeWidth="8" fill="none" strokeDasharray={c2} strokeDashoffset={c2 - (Math.min(wordsPercent, 100)/100)*c2} strokeLinecap="round" className="transition-all duration-1000 ease-out" />
+              </svg>
+              <Target className="absolute text-gray-400 opacity-50" size={16} />
             </div>
-          </div>
-          <form onSubmit={addTask} className="flex gap-2 mb-6">
-            <input type="text" placeholder="Новая задача..." className={glassInput + " flex-1 px-5 py-3"} value={newTask} onChange={e => setNewTask(e.target.value)} />
-            <button type="submit" className={glassButton + " px-5 text-blue-600"}><Plus size={24} /></button>
-          </form>
-          <div className="flex-1 overflow-y-auto space-y-3 pr-2">
-            {activeTasks.length === 0 ? <div className="h-full flex flex-col items-center justify-center opacity-30"><CheckCircle2 size={48} className="mb-2" /><p>Все задачи выполнены!</p></div> : activeTasks.map(t => (
-              <div key={t.id} onClick={() => toggleTask(t.id)} className={`group bg-white/40 dark:bg-slate-800/40 p-4 rounded-2xl flex items-center justify-between shadow-sm cursor-pointer transition-all ${animatingTasks.includes(t.id) ? 'scale-95 opacity-0' : ''}`}>
-                <div className="flex items-center gap-4"><Circle size={20} className="text-gray-400" /> <span className="font-medium">{t.text}</span></div>
+          );
+        };
+
+        function App() {
+          const [isDarkMode, setIsDarkMode] = useState(() => localStorage.getItem('glass-theme') === 'dark');
+          const [user, setUser] = useState(null);
+          const [syncId] = useState('koresh'); 
+          const [isSyncing, setIsSyncing] = useState(true);
+          const writeTimeoutRef = useRef(null);
+          const isWritingRef = useRef(false);
+
+          const [tasks, setTasks] = useState([]);
+          const [words, setWords] = useState([]);
+          const [notes, setNotes] = useState([]);
+
+          // Локальные цитаты
+          const quotes = [
+            { text: "Секрет продвижения вперед в том, чтобы начать.", author: "Марк Твен" },
+            { text: "Не ждите. Время никогда не будет 'идеальным'.", author: "Наполеон Хилл" },
+            { text: "Сделай сегодня то, за что завтра скажешь себе спасибо.", author: "Шон Патрик Флэнери" },
+            { text: "Если вы проходите через ад, продолжайте идти.", author: "Уинстон Черчилль" },
+            { text: "Успех — это сумма небольших усилий, повторяющихся изо дня в день.", author: "Роберт Кольер" },
+            { text: "Единственный способ сделать выдающуюся работу — искренне любить то, что делаешь.", author: "Стив Джобс" },
+            { text: "Ваше время ограничено, не тратьте его, живя чужой жизнью.", author: "Стив Джобс" }
+          ];
+          const dayIndex = Math.floor(Date.now() / (1000 * 60 * 60 * 24)) % quotes.length;
+          const dailyQuote = quotes[dayIndex];
+
+          const [expandedPanel, setExpandedPanel] = useState(null); 
+          const [newTask, setNewTask] = useState('');
+          const [animatingTasks, setAnimatingTasks] = useState([]);
+          const [showCompleted, setShowCompleted] = useState(false);
+
+          const [germanInput, setGermanInput] = useState('');
+          const [russianInput, setRussianInput] = useState('');
+          const [germanTab, setGermanTab] = useState('practice'); 
+          const [isFlipped, setIsFlipped] = useState(false);
+          const [sessionReviewed, setSessionReviewed] = useState(0); 
+          const [isSpeaking, setIsSpeaking] = useState(false);
+
+          // --- СОСТОЯНИЯ: POMODORO & RADIO ---
+          const [timerTime, setTimerTime] = useState(25 * 60);
+          const [isTimerActive, setIsTimerActive] = useState(false);
+          const [timerMode, setTimerMode] = useState('work'); 
+          const [isTimerExpanded, setIsTimerExpanded] = useState(false);
+          
+          const [stationIndex, setStationIndex] = useState(0);
+          const [isRadioPlaying, setIsRadioPlaying] = useState(false);
+          const [radioVolume, setRadioVolume] = useState(0.4);
+          const audioRef = useRef(null);
+
+          const [activeNoteId, setActiveNoteId] = useState(null);
+          const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
+
+          // 1. АВТОРИЗАЦИЯ FIREBASE
+          useEffect(() => {
+            const initAuth = async () => {
+              if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                await signInWithCustomToken(auth, __initial_auth_token);
+              } else {
+                await signInAnonymously(auth);
+              }
+            };
+            initAuth();
+            onAuthStateChanged(auth, setUser);
+          }, []);
+
+          // 2. СИНХРОНИЗАЦИЯ С ОБЛАКОМ
+          useEffect(() => {
+            if (!user || !syncId) return;
+            setIsSyncing(true);
+            const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'liquid_brain', syncId);
+            const unsubscribe = onSnapshot(docRef, (snap) => {
+              if (isWritingRef.current) return;
+              if (snap.exists()) {
+                const data = snap.data();
+                if (data.tasks) setTasks(data.tasks);
+                if (data.words) setWords(data.words);
+                if (data.notes) {
+                  setNotes(data.notes);
+                  if (!activeNoteId && data.notes.length > 0) setActiveNoteId(data.notes[0].id);
+                }
+              }
+              setIsSyncing(false);
+            }, () => setIsSyncing(false));
+            return () => unsubscribe();
+          }, [user]);
+
+          const syncToCloud = (data) => {
+            isWritingRef.current = true;
+            if (writeTimeoutRef.current) clearTimeout(writeTimeoutRef.current);
+            writeTimeoutRef.current = setTimeout(async () => {
+              const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'liquid_brain', syncId);
+              await setDoc(docRef, data, { merge: true });
+              setTimeout(() => { isWritingRef.current = false; }, 800);
+            }, 500); 
+          };
+
+          // Эффект параллакса мыши
+          useEffect(() => {
+            const handleMouseMove = (e) => {
+              const x = (e.clientX / window.innerWidth) * 2 - 1;
+              const y = (e.clientY / window.innerHeight) * 2 - 1;
+              setMousePos({ x, y });
+            };
+            window.addEventListener('mousemove', handleMouseMove);
+            return () => window.removeEventListener('mousemove', handleMouseMove);
+          }, []);
+
+          // --- ЛОГИКА ТАЙМЕРА И РАДИО ---
+          useEffect(() => {
+            if (audioRef.current) {
+              audioRef.current.volume = radioVolume;
+            }
+          }, [radioVolume]);
+
+          useEffect(() => {
+            let interval = null;
+            if (isTimerActive && timerTime > 0) {
+              interval = setInterval(() => setTimerTime(t => t - 1), 1000);
+            } else if (timerTime === 0 && isTimerActive) {
+              setIsTimerActive(false);
+              playDing();
+            }
+            return () => clearInterval(interval);
+          }, [isTimerActive, timerTime, isRadioPlaying]);
+
+          // Возобновление/Остановка аудио при смене станции
+          useEffect(() => {
+            if (audioRef.current) {
+              if (isRadioPlaying) {
+                audioRef.current.play().catch(e => console.log("Autoplay prevented:", e));
+              }
+            }
+          }, [stationIndex]);
+
+          const formatTime = (s) => `${Math.floor(s/60).toString().padStart(2,'0')}:${(s%60).toString().padStart(2,'0')}`;
+
+          const setTimerPreset = (minutes, mode) => {
+            setTimerTime(minutes * 60);
+            setTimerMode(mode);
+            setIsTimerActive(false);
+          };
+
+          const toggleTimer = () => {
+            const newState = !isTimerActive;
+            setIsTimerActive(newState);
+            
+            if (newState && timerMode === 'work' && !isRadioPlaying) {
+              toggleRadio(true);
+            } 
+          };
+
+          const toggleRadio = (forceState) => {
+            const nextState = forceState !== undefined ? forceState : !isRadioPlaying;
+            setIsRadioPlaying(nextState);
+            if (nextState && audioRef.current) {
+              audioRef.current.play().catch(e => console.log("Autoplay prevented:", e));
+            } else if (!nextState && audioRef.current) {
+              audioRef.current.pause();
+            }
+          };
+
+          const nextStation = () => setStationIndex((prev) => (prev + 1) % RADIO_STATIONS.length);
+          const prevStation = () => setStationIndex((prev) => (prev - 1 + RADIO_STATIONS.length) % RADIO_STATIONS.length);
+
+          const handleSpeak = (e, text) => {
+            e.stopPropagation();
+            if (isSpeaking) return;
+            setIsSpeaking(true);
+            playNativeTTS(text);
+            setTimeout(() => setIsSpeaking(false), 2000);
+          };
+
+          // --- ЛОГИКА TO-DO ---
+          const addTask = (e) => {
+            e.preventDefault(); if (!newTask.trim()) return;
+            const updated = [{ id: Date.now(), text: newTask, completed: false }, ...tasks];
+            setTasks(updated); syncToCloud({ tasks: updated }); setNewTask('');
+          };
+          const toggleTask = (id) => {
+            setAnimatingTasks([...animatingTasks, id]);
+            setTimeout(() => {
+              const updated = tasks.map(t => t.id === id ? { ...t, completed: !t.completed } : t);
+              setTasks(updated); syncToCloud({ tasks: updated });
+              setAnimatingTasks(prev => prev.filter(tid => tid !== id));
+            }, 300);
+          };
+          const deleteTask = (id) => {
+            const updated = tasks.filter(t => t.id !== id);
+            setTasks(updated); syncToCloud({ tasks: updated });
+          };
+
+          // --- ЛОГИКА НЕМЕЦКОГО ---
+          const deleteWord = (id) => {
+            const updated = words.filter(w => w.id !== id);
+            setWords(updated); syncToCloud({ words: updated });
+          };
+          const addWord = (e) => {
+            e.preventDefault();
+            if (!germanInput.trim() || !russianInput.trim()) return;
+            const updated = [{ id: Date.now(), de: germanInput, ru: russianInput, mastery: 0, nextReview: Date.now() }, ...words];
+            setWords(updated); syncToCloud({ words: updated });
+            setGermanInput(''); setRussianInput('');
+          };
+          const handleCardResult = (knewIt) => {
+            setIsFlipped(false);
+            setTimeout(() => {
+              if (!activeWord) return;
+              const intervals = [0, 1, 3, 7, 14, 30];
+              const newMastery = knewIt ? Math.min((activeWord.mastery || 0) + 1, 5) : 0;
+              const nextReview = Date.now() + (intervals[newMastery] * 24 * 60 * 60 * 1000);
+              const updated = words.map(w => w.id === activeWord.id ? { ...w, mastery: newMastery, nextReview } : w);
+              setWords(updated); syncToCloud({ words: updated });
+              if (knewIt) setSessionReviewed(prev => prev + 1);
+            }, 150);
+          };
+
+          // --- ЛОГИКА ЗАМЕТОК ---
+          const deleteNote = (id) => {
+            const updated = notes.filter(n => n.id !== id);
+            setNotes(updated); syncToCloud({ notes: updated });
+            if (activeNoteId === id) setActiveNoteId(updated[0]?.id || null);
+          };
+          const addNote = () => {
+            const n = { id: Date.now(), title: 'Новая заметка', content: '', date: Date.now() };
+            const updated = [n, ...notes]; setNotes(updated); setActiveNoteId(n.id); syncToCloud({ notes: updated });
+          };
+          const updateNote = (id, field, value) => {
+            const updated = notes.map(n => n.id === id ? { ...n, [field]: value, date: Date.now() } : n);
+            setNotes(updated); syncToCloud({ notes: updated });
+          };
+
+          const activeTasks = tasks.filter(t => !t.completed);
+          const completedTasks = tasks.filter(t => t.completed);
+          const wordsToReview = words.filter(w => !w.nextReview || w.nextReview <= Date.now());
+          const activeWord = wordsToReview[0];
+          const activeNote = notes.find(n => n.id === activeNoteId);
+
+          const getPanelStyle = (id) => expandedPanel === id ? "fixed inset-4 sm:inset-8 z-[100] bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl rounded-3xl p-6 flex flex-col shadow-2xl overflow-hidden" : `${glassPanel} w-full flex flex-col p-6 overflow-hidden relative transition-all duration-300`;
+
+          return (
+            <div className={`min-h-screen font-sans relative overflow-x-hidden flex flex-col items-center py-6 px-4 sm:px-8 transition-colors duration-500 ${isDarkMode ? 'dark bg-slate-950 text-slate-100' : 'bg-[#f6f8fd] text-gray-800'}`}>
+              
+              {/* BACKGROUND */}
+              <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none opacity-40 dark:opacity-20 animate-hue">
+                <div className="absolute top-0 left-0 w-full h-full bg-gradient-to-br from-blue-400 via-purple-400 to-teal-300 blur-[120px]"></div>
               </div>
-            ))}
-          </div>
-          {showCompleted && (
-            <div className="absolute inset-0 bg-white/90 dark:bg-slate-900/95 z-50 p-6 flex flex-col rounded-3xl animate-in slide-in-from-bottom duration-300">
-              <div className="flex justify-between items-center mb-6"><h2 className="text-xl font-bold">Архив</h2><button onClick={() => setShowCompleted(false)} className={glassButton + " p-2"}><X /></button></div>
-              <div className="flex-1 overflow-y-auto space-y-2">
-                {completedTasks.length === 0 ? <p className="text-center opacity-50">Тут пока пусто</p> : completedTasks.map(t => <div key={t.id} className="p-4 bg-gray-100 dark:bg-slate-800/50 rounded-xl opacity-60 line-through flex justify-between"><span>{t.text}</span> <button onClick={() => deleteTask(t.id)} className="text-red-400"><Trash2 size={16}/></button></div>)}
-              </div>
-            </div>
-          )}
-        </div>
 
-        {/* DEUTSCH */}
-        <div className={glassPanel + " p-6 flex flex-col h-[500px]"}>
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-2xl font-bold flex items-center gap-3"><Languages className="text-purple-500" /> Deutsch</h2>
-            <div className="flex items-center gap-2">
-               <div className="flex bg-white/30 dark:bg-slate-800/40 p-1 rounded-2xl border border-white/50">
-                 <button onClick={() => setGermanTab('practice')} className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${germanTab === 'practice' ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-300' : 'text-gray-500'}`}>Тренировка</button>
-                 <button onClick={() => setGermanTab('dict')} className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${germanTab === 'dict' ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-300' : 'text-gray-500'}`}>Словарь</button>
-               </div>
-               <button onClick={() => setExpandedPanel(expandedPanel === 'deutsch' ? null : 'deutsch')} className={glassButton + " w-10 h-10"}><Maximize2 size={18} /></button>
-            </div>
-          </div>
-          {germanTab === 'dict' ? (
-            <div className="flex flex-col h-full">
-              <form onSubmit={addWord} className="flex gap-2 mb-6">
-                <input type="text" placeholder="DE (Слово)" className={glassInput + " flex-1 px-4 py-3"} value={germanInput} onChange={e => setGermanInput(e.target.value)} />
-                <input type="text" placeholder="RU (Перевод)" className={glassInput + " flex-1 px-4 py-3"} value={russianInput} onChange={e => setRussianInput(e.target.value)} />
-                <button type="submit" className={glassButton + " w-12 text-purple-600"}><Plus size={20} /></button>
-              </form>
-              <div className="flex-1 overflow-y-auto space-y-2 pr-2">
-                {words.map(w => (
-                  <div key={w.id} className="p-3 bg-white/40 dark:bg-slate-800/40 border border-white/60 dark:border-slate-700/60 rounded-xl flex items-center justify-between group">
-                    <div className="flex items-center gap-3">
-                      <button onClick={(e) => handleSpeak(e, w.de)} title="Послушать произношение" className="p-1.5 hover:bg-purple-100 dark:hover:bg-purple-900 rounded-lg text-purple-500 transition-colors">
-                        <Volume2 size={16} />
-                      </button>
-                      <span className="font-bold">{w.de}</span> <ArrowRightLeft size={12} className="text-gray-400" /> <span>{w.ru}</span>
-                    </div>
-                    <button onClick={() => deleteWord(w.id)} className="text-red-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"><Trash2 size={16}/></button>
+              <style>{`
+                @keyframes hue { 0% { filter: hue-rotate(0deg); } 100% { filter: hue-rotate(360deg); } }
+                .animate-hue { animation: hue 30s linear infinite; }
+                ::-webkit-scrollbar { width: 6px; }
+                ::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.1); border-radius: 10px; }
+                .dark ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); }
+                .perspective-1000 { perspective: 1000px; }
+                .transform-style-3d { transform-style: preserve-3d; }
+                .backface-hidden { backface-visibility: hidden; }
+                .rotate-y-180 { transform: rotateY(180deg); }
+                
+                /* Эквалайзер для радио */
+                @keyframes wave {
+                  0%, 100% { height: 4px; }
+                  50% { height: 16px; }
+                }
+                .animate-wave { animation: wave 1s infinite ease-in-out; }
+                .animate-wave:nth-child(2) { animation-delay: 0.2s; }
+                .animate-wave:nth-child(3) { animation-delay: 0.4s; }
+                .animate-wave:nth-child(4) { animation-delay: 0.1s; }
+              `}</style>
+
+              {/* DASHBOARD */}
+              <div className={`w-full max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between bg-white/30 dark:bg-slate-800/40 backdrop-blur-md border border-white/50 dark:border-slate-700/50 shadow-sm rounded-3xl p-4 sm:px-8 mb-6 z-10 gap-4 ${expandedPanel ? 'hidden' : ''}`}>
+                <div className="flex items-center gap-4">
+                  <div className="w-14 h-14 bg-white dark:bg-slate-800 rounded-2xl shadow-lg flex items-center justify-center overflow-hidden border-2 border-white/80 dark:border-slate-600 p-0.5 relative group">
+                     <img 
+                        src="./koresh.jpg" 
+                        className="w-full h-full object-contain rounded-xl"
+                        onError={(e) => { e.target.onerror = null; e.target.src = 'https://placehold.co/100x100/ffffff/e11d48?text=KORESH'; }} 
+                        alt="Koresh" 
+                     />
                   </div>
-                ))}
+                  <div>
+                    <h1 className="text-sm font-bold text-gray-800 dark:text-slate-100 italic leading-tight max-w-xs sm:max-w-md">«{dailyQuote.text}»</h1>
+                    <p className="text-xs text-gray-500 mt-1">— {dailyQuote.author} • ID: {syncId}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-4">
+                  <button onClick={() => {
+                    const newMode = !isDarkMode;
+                    setIsDarkMode(newMode);
+                    localStorage.setItem('glass-theme', newMode ? 'dark' : 'light');
+                  }} className="w-10 h-10 rounded-full bg-white/40 dark:bg-slate-800/60 border border-white/50 flex items-center justify-center transition-transform hover:scale-110">
+                    {isDarkMode ? <Sun size={18} /> : <Moon size={18} />}
+                  </button>
+                  <div className="flex items-center gap-6 bg-white/20 dark:bg-slate-800/30 p-2 pr-6 rounded-3xl border border-white/40">
+                    <ActivityRings tasksPercent={(completedTasks.length / 5) * 100} wordsPercent={(sessionReviewed / 20) * 100} />
+                    <div className="text-xs font-semibold">
+                      <div className="text-blue-600">Задачи: {completedTasks.length}/5</div>
+                      <div className="text-purple-600 mt-1">Слова: {sessionReviewed}/20</div>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          ) : (
-            <div className="flex-1 flex flex-col items-center justify-center">
-              {!activeWord ? <div className="text-center opacity-60"><Brain size={48} className="mx-auto mb-4" /><p>Слов для повторения нет.<br/>Мозг отдыхает 🧠</p></div> : (
-                <div className="w-full max-w-sm flex flex-col items-center gap-6 perspective-1000">
-                   <div onClick={() => setIsFlipped(!isFlipped)} className="relative w-full aspect-[4/3] cursor-pointer transform-style-3d transition-transform duration-700" style={{ transform: isFlipped ? 'rotateY(180deg)' : '' }}>
-                      <div className="absolute inset-0 bg-white/60 dark:bg-slate-800/80 backdrop-blur-xl border-2 border-white/70 dark:border-slate-600 rounded-3xl flex items-center justify-center p-6 backface-hidden shadow-xl">
-                        <h2 className="text-4xl font-bold">{activeWord.de}</h2>
+
+              {/* MAIN GRID */}
+              <div className={`w-full max-w-7xl mx-auto flex-1 grid grid-cols-1 lg:grid-cols-2 gap-6 z-10 ${expandedPanel ? 'hidden' : 'mb-6'}`}>
+                {/* TO DO */}
+                <div className={glassPanel + " p-6 flex flex-col h-[500px]"}>
+                  <div className="flex justify-between items-center mb-6">
+                    <h2 className="text-2xl font-bold flex items-center gap-3"><ListChecks className="text-blue-500" /> План на день</h2>
+                    <div className="flex gap-2">
+                       <button onClick={() => setShowCompleted(true)} className={glassButton + " px-4 py-2 text-sm"}><Archive size={16} className="mr-2" /> Архив</button>
+                       <button onClick={() => setExpandedPanel(expandedPanel === 'todo' ? null : 'todo')} className={glassButton + " w-10 h-10"}><Maximize2 size={18} /></button>
+                    </div>
+                  </div>
+                  <form onSubmit={addTask} className="flex gap-2 mb-6">
+                    <input type="text" placeholder="Новая задача..." className={glassInput + " flex-1 px-5 py-3"} value={newTask} onChange={e => setNewTask(e.target.value)} />
+                    <button type="submit" className={glassButton + " px-5 text-blue-600"}><Plus size={24} /></button>
+                  </form>
+                  <div className="flex-1 overflow-y-auto space-y-3 pr-2">
+                    {activeTasks.length === 0 ? <div className="h-full flex flex-col items-center justify-center opacity-30"><CheckCircle2 size={48} className="mb-2" /><p>Все задачи выполнены!</p></div> : activeTasks.map(t => (
+                      <div key={t.id} onClick={() => toggleTask(t.id)} className={`group bg-white/40 dark:bg-slate-800/40 p-4 rounded-2xl flex items-center justify-between shadow-sm cursor-pointer transition-all ${animatingTasks.includes(t.id) ? 'scale-95 opacity-0' : ''}`}>
+                        <div className="flex items-center gap-4"><Circle size={20} className="text-gray-400" /> <span className="font-medium">{t.text}</span></div>
                       </div>
-                      <div className="absolute inset-0 bg-gradient-to-br from-purple-500 to-blue-500 dark:from-purple-900 dark:to-blue-900 rounded-3xl flex flex-col items-center justify-center p-6 backface-hidden rotate-y-180 text-white shadow-xl">
-                        <h2 className="text-4xl font-bold mb-4">{activeWord.ru}</h2>
-                        <button onClick={(e) => handleSpeak(e, activeWord.de)} title="Послушать произношение" className="bg-white/20 p-4 rounded-full hover:bg-white/30 transition-colors shadow-sm"><Volume2 size={28} /></button>
+                    ))}
+                  </div>
+                  {showCompleted && (
+                    <div className="absolute inset-0 bg-white/90 dark:bg-slate-900/95 z-50 p-6 flex flex-col rounded-3xl animate-in slide-in-from-bottom duration-300">
+                      <div className="flex justify-between items-center mb-6"><h2 className="text-xl font-bold">Архив</h2><button onClick={() => setShowCompleted(false)} className={glassButton + " p-2"}><X /></button></div>
+                      <div className="flex-1 overflow-y-auto space-y-2">
+                        {completedTasks.length === 0 ? <p className="text-center opacity-50">Тут пока пусто</p> : completedTasks.map(t => <div key={t.id} className="p-4 bg-gray-100 dark:bg-slate-800/50 rounded-xl opacity-60 line-through flex justify-between"><span>{t.text}</span> <button onClick={() => deleteTask(t.id)} className="text-red-400"><Trash2 size={16}/></button></div>)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* DEUTSCH */}
+                <div className={glassPanel + " p-6 flex flex-col h-[500px]"}>
+                  <div className="flex justify-between items-center mb-6">
+                    <h2 className="text-2xl font-bold flex items-center gap-3"><Languages className="text-purple-500" /> Deutsch</h2>
+                    <div className="flex items-center gap-2">
+                       <div className="flex bg-white/30 dark:bg-slate-800/40 p-1 rounded-2xl border border-white/50">
+                         <button onClick={() => setGermanTab('practice')} className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${germanTab === 'practice' ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-300' : 'text-gray-500'}`}>Тренировка</button>
+                         <button onClick={() => setGermanTab('dict')} className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${germanTab === 'dict' ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-300' : 'text-gray-500'}`}>Словарь</button>
+                       </div>
+                       <button onClick={() => setExpandedPanel(expandedPanel === 'deutsch' ? null : 'deutsch')} className={glassButton + " w-10 h-10"}><Maximize2 size={18} /></button>
+                    </div>
+                  </div>
+                  {germanTab === 'dict' ? (
+                    <div className="flex flex-col h-full">
+                      <form onSubmit={addWord} className="flex gap-2 mb-6">
+                        <input type="text" placeholder="DE (Слово)" className={glassInput + " flex-1 px-4 py-3"} value={germanInput} onChange={e => setGermanInput(e.target.value)} />
+                        <input type="text" placeholder="RU (Перевод)" className={glassInput + " flex-1 px-4 py-3"} value={russianInput} onChange={e => setRussianInput(e.target.value)} />
+                        <button type="submit" className={glassButton + " w-12 text-purple-600"}><Plus size={20} /></button>
+                      </form>
+                      <div className="flex-1 overflow-y-auto space-y-2 pr-2">
+                        {words.map(w => (
+                          <div key={w.id} className="p-3 bg-white/40 dark:bg-slate-800/40 border border-white/60 dark:border-slate-700/60 rounded-xl flex items-center justify-between group">
+                            <div className="flex items-center gap-3">
+                              <button onClick={(e) => handleSpeak(e, w.de)} title="Послушать произношение" className="p-1.5 hover:bg-purple-100 dark:hover:bg-purple-900 rounded-lg text-purple-500 transition-colors">
+                                <Volume2 size={16} />
+                              </button>
+                              <span className="font-bold">{w.de}</span> <ArrowRightLeft size={12} className="text-gray-400" /> <span>{w.ru}</span>
+                            </div>
+                            <button onClick={() => deleteWord(w.id)} className="text-red-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"><Trash2 size={16}/></button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center">
+                      {!activeWord ? <div className="text-center opacity-60"><Brain size={48} className="mx-auto mb-4" /><p>Слов для повторения нет.<br/>Мозг отдыхает 🧠</p></div> : (
+                        <div className="w-full max-w-sm flex flex-col items-center gap-6 perspective-1000">
+                           <div onClick={() => setIsFlipped(!isFlipped)} className="relative w-full aspect-[4/3] cursor-pointer transform-style-3d transition-transform duration-700" style={{ transform: isFlipped ? 'rotateY(180deg)' : '' }}>
+                              <div className="absolute inset-0 bg-white/60 dark:bg-slate-800/80 backdrop-blur-xl border-2 border-white/70 dark:border-slate-600 rounded-3xl flex items-center justify-center p-6 backface-hidden shadow-xl">
+                                <h2 className="text-4xl font-bold">{activeWord.de}</h2>
+                              </div>
+                              <div className="absolute inset-0 bg-gradient-to-br from-purple-500 to-blue-500 dark:from-purple-900 dark:to-blue-900 rounded-3xl flex flex-col items-center justify-center p-6 backface-hidden rotate-y-180 text-white shadow-xl">
+                                <h2 className="text-4xl font-bold mb-4">{activeWord.ru}</h2>
+                                <button onClick={(e) => handleSpeak(e, activeWord.de)} title="Послушать произношение" className="bg-white/20 p-4 rounded-full hover:bg-white/30 transition-colors shadow-sm"><Volume2 size={28} /></button>
+                              </div>
+                           </div>
+                           <div className={`flex gap-4 transition-all duration-300 ${isFlipped ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+                              <button onClick={(e) => { e.stopPropagation(); handleCardResult(false); }} className="w-16 h-16 bg-red-100 dark:bg-red-900/30 text-red-500 rounded-2xl flex flex-col items-center justify-center hover:scale-110 transition-transform shadow-md"><X size={24}/><span className="text-[10px] font-bold mt-1">ЗАБЫЛ</span></button>
+                              <button onClick={(e) => { e.stopPropagation(); handleCardResult(true); }} className="w-16 h-16 bg-green-100 dark:bg-green-900/30 text-green-500 rounded-2xl flex flex-col items-center justify-center hover:scale-110 transition-transform shadow-md"><Check size={24}/><span className="text-[10px] font-bold mt-1">ПОМНЮ</span></button>
+                           </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* NOTES SECTION */}
+              <div className={expandedPanel === 'notes' ? getPanelStyle('notes') : "w-full max-w-7xl mx-auto z-10 mb-32 h-[550px]"}>
+                <div className={expandedPanel === 'notes' ? "flex flex-1 h-full" : glassPanel + " h-full flex"}>
+                   <div className="w-1/4 border-r border-white/30 dark:border-slate-700/50 flex flex-col flex-shrink-0 overflow-hidden">
+                      <div className="p-5 border-b border-white/30 dark:border-slate-700/50 flex justify-between items-center">
+                         <h2 className="font-bold flex items-center gap-2"><FileText size={20} className="text-yellow-600" /> Заметки</h2>
+                         <button onClick={addNote} className="p-1.5 bg-white/50 dark:bg-slate-700/50 rounded-lg hover:bg-white/80 transition-all"><Plus size={18} /></button>
+                      </div>
+                      <div className="flex-1 overflow-y-auto">
+                         {notes.length === 0 ? <p className="p-6 text-xs text-center opacity-30">Нет заметок</p> : notes.map(n => (
+                           <div key={n.id} onClick={() => setActiveNoteId(n.id)} className={`p-4 border-b border-white/10 cursor-pointer transition-all ${activeNoteId === n.id ? 'bg-white/50 dark:bg-slate-700/50 border-l-4 border-l-yellow-500' : ''}`}>
+                              <h3 className="font-semibold truncate">{n.title || 'Без названия'}</h3>
+                              <p className="text-xs opacity-50 truncate">{n.content || '...'}</p>
+                           </div>
+                         ))}
                       </div>
                    </div>
-                   <div className={`flex gap-4 transition-all duration-300 ${isFlipped ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
-                      <button onClick={(e) => { e.stopPropagation(); handleCardResult(false); }} className="w-16 h-16 bg-red-100 dark:bg-red-900/30 text-red-500 rounded-2xl flex flex-col items-center justify-center hover:scale-110 transition-transform shadow-md"><X size={24}/><span className="text-[10px] font-bold mt-1">ЗАБЫЛ</span></button>
-                      <button onClick={(e) => { e.stopPropagation(); handleCardResult(true); }} className="w-16 h-16 bg-green-100 dark:bg-green-900/30 text-green-500 rounded-2xl flex flex-col items-center justify-center hover:scale-110 transition-transform shadow-md"><Check size={24}/><span className="text-[10px] font-bold mt-1">ПОМНЮ</span></button>
+                   <div className="flex-1 flex flex-col bg-white/10 dark:bg-slate-900/20 overflow-hidden">
+                      {activeNote ? (
+                        <>
+                          <div className="p-4 border-b border-white/20 dark:border-slate-700/40 flex justify-between items-center">
+                             <span className="text-xs opacity-50 uppercase tracking-widest">{new Date(activeNote.date).toLocaleDateString()}</span>
+                             <div className="flex gap-2">
+                                <button onClick={() => deleteNote(activeNote.id)} className="p-2 text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-xl transition-all"><Trash2 size={18} /></button>
+                                <button onClick={() => setExpandedPanel(expandedPanel === 'notes' ? null : 'notes')} className="p-2 text-gray-400 hover:bg-white/50 rounded-xl transition-all"><Maximize2 size={18} /></button>
+                             </div>
+                          </div>
+                          <input type="text" value={activeNote.title} onChange={e => updateNote(activeNote.id, 'title', e.target.value)} className="w-full text-2xl font-bold bg-transparent outline-none p-6 dark:text-white" placeholder="Заголовок" />
+                          <textarea value={activeNote.content} onChange={e => updateNote(activeNote.id, 'content', e.target.value)} className="w-full flex-1 bg-transparent outline-none p-6 resize-none leading-relaxed dark:text-slate-300" placeholder="Твои мысли, переживания, идеи..." />
+                        </>
+                      ) : (
+                        <div className="flex-1 flex items-center justify-center opacity-30"><FileText size={64} /></div>
+                      )}
                    </div>
                 </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* NOTES SECTION */}
-      <div className={expandedPanel === 'notes' ? getPanelStyle('notes') : "w-full max-w-7xl mx-auto z-10 mb-32 h-[550px]"}>
-        <div className={expandedPanel === 'notes' ? "flex flex-1 h-full" : glassPanel + " h-full flex"}>
-           <div className="w-1/4 border-r border-white/30 dark:border-slate-700/50 flex flex-col flex-shrink-0 overflow-hidden">
-              <div className="p-5 border-b border-white/30 dark:border-slate-700/50 flex justify-between items-center">
-                 <h2 className="font-bold flex items-center gap-2"><FileText size={20} className="text-yellow-600" /> Заметки</h2>
-                 <button onClick={addNote} className="p-1.5 bg-white/50 dark:bg-slate-700/50 rounded-lg hover:bg-white/80 transition-all"><Plus size={18} /></button>
               </div>
-              <div className="flex-1 overflow-y-auto">
-                 {notes.length === 0 ? <p className="p-6 text-xs text-center opacity-30">Нет заметок</p> : notes.map(n => (
-                   <div key={n.id} onClick={() => setActiveNoteId(n.id)} className={`p-4 border-b border-white/10 cursor-pointer transition-all ${activeNoteId === n.id ? 'bg-white/50 dark:bg-slate-700/50 border-l-4 border-l-yellow-500' : ''}`}>
-                      <h3 className="font-semibold truncate">{n.title || 'Без названия'}</h3>
-                      <p className="text-xs opacity-50 truncate">{n.content || '...'}</p>
-                   </div>
-                 ))}
-              </div>
-           </div>
-           <div className="flex-1 flex flex-col bg-white/10 dark:bg-slate-900/20 overflow-hidden">
-              {activeNote ? (
-                <>
-                  <div className="p-4 border-b border-white/20 dark:border-slate-700/40 flex justify-between items-center">
-                     <span className="text-xs opacity-50 uppercase tracking-widest">{new Date(activeNote.date).toLocaleDateString()}</span>
-                     <div className="flex gap-2">
-                        <button onClick={() => deleteNote(activeNote.id)} className="p-2 text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-xl transition-all"><Trash2 size={18} /></button>
-                        <button onClick={() => setExpandedPanel(expandedPanel === 'notes' ? null : 'notes')} className="p-2 text-gray-400 hover:bg-white/50 rounded-xl transition-all"><Maximize2 size={18} /></button>
-                     </div>
-                  </div>
-                  <input type="text" value={activeNote.title} onChange={e => updateNote(activeNote.id, 'title', e.target.value)} className="w-full text-2xl font-bold bg-transparent outline-none p-6 dark:text-white" placeholder="Заголовок" />
-                  <textarea value={activeNote.content} onChange={e => updateNote(activeNote.id, 'content', e.target.value)} className="w-full flex-1 bg-transparent outline-none p-6 resize-none leading-relaxed dark:text-slate-300" placeholder="Твои мысли, переживания, идеи..." />
-                </>
-              ) : (
-                <div className="flex-1 flex items-center justify-center opacity-30"><FileText size={64} /></div>
-              )}
-           </div>
-        </div>
-      </div>
 
-      {/* ==================== ПРОФЕССИОНАЛЬНЫЙ POMODORO + RADIO ==================== */}
-      
-      {/* Скрытый аудио-тег для радио */}
-      <audio 
-        ref={audioRef} 
-        src={RADIO_STATIONS[stationIndex].url}
-        preload="none" 
-      />
+              {/* ==================== ПРОФЕССИОНАЛЬНЫЙ POMODORO + RADIO ==================== */}
+              
+              {/* Скрытый аудио-тег для радио */}
+              <audio 
+                ref={audioRef} 
+                src={RADIO_STATIONS[stationIndex].url}
+                preload="none" 
+              />
 
-      <div className={`fixed bottom-6 right-6 sm:bottom-8 sm:right-8 z-[200] flex flex-col items-end transition-all duration-500 ${expandedPanel ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
-         
-         {/* РАСШИРЕННАЯ ПАНЕЛЬ ФОКУСА */}
-         <div className={`mb-4 w-[320px] sm:w-[360px] bg-white/70 dark:bg-slate-900/80 backdrop-blur-3xl border border-white/60 dark:border-slate-700/60 shadow-[0_20px_50px_rgba(0,0,0,0.2)] rounded-3xl p-6 transition-all duration-500 origin-bottom-right ${isTimerExpanded ? 'scale-100 opacity-100 translate-y-0' : 'scale-90 opacity-0 pointer-events-none translate-y-10'}`}>
-            
-            {/* Шапка панели */}
-            <div className="flex justify-between items-center mb-6">
-               <h3 className="font-bold flex items-center gap-2 text-gray-800 dark:text-slate-100">
-                 <Target size={18} className="text-blue-500"/> Focus Mode
-               </h3>
-               <button onClick={() => setIsTimerExpanded(false)} className="text-gray-400 hover:text-gray-800 dark:hover:text-white transition-colors"><X size={20}/></button>
-            </div>
-
-            {/* Зона Таймера */}
-            <div className="flex flex-col items-center mb-6 relative">
-               <div className={`text-7xl font-mono tracking-tighter font-light mb-6 transition-colors ${timerMode === 'work' ? 'text-gray-800 dark:text-white' : 'text-teal-500'}`}>
-                 {formatTime(timerTime)}
-               </div>
-               
-               {/* Кнопки управления таймером */}
-               <div className="flex items-center gap-4">
-                 <button onClick={() => { setTimerTime(timerMode === 'work' ? 25*60 : 5*60); setIsTimerActive(false); }} className="w-12 h-12 rounded-full bg-black/5 dark:bg-white/10 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-black/10 transition-colors">
-                    <RotateCcw size={20} />
-                 </button>
-                 <button onClick={toggleTimer} className={`w-16 h-16 rounded-full shadow-lg flex items-center justify-center text-white transition-transform active:scale-95 ${timerMode === 'work' ? 'bg-blue-600 hover:bg-blue-500' : 'bg-teal-500 hover:bg-teal-400'}`}>
-                    {isTimerActive ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" className="ml-1" />}
-                 </button>
-                 <button onClick={() => setTimerMode(timerMode === 'work' ? 'break' : 'work')} className="w-12 h-12 rounded-full bg-black/5 dark:bg-white/10 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-black/10 transition-colors" title="Сменить режим">
-                    {timerMode === 'work' ? <Coffee size={20} /> : <Brain size={20} />}
-                 </button>
-               </div>
-            </div>
-
-            {/* Выбор времени (Пресеты) */}
-            <div className="flex bg-black/5 dark:bg-white/5 p-1 rounded-2xl mb-6">
-              <button onClick={() => setTimerPreset(15, 'work')} className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors ${timerTime === 15*60 ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-gray-500'}`}>15м</button>
-              <button onClick={() => setTimerPreset(25, 'work')} className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors ${timerTime === 25*60 ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-gray-500'}`}>25м</button>
-              <button onClick={() => setTimerPreset(40, 'work')} className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors ${timerTime === 40*60 ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-gray-500'}`}>40м</button>
-              <div className="w-[1px] bg-black/10 dark:bg-white/10 mx-1 my-1"></div>
-              <button onClick={() => setTimerPreset(5, 'break')} className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors ${timerTime === 5*60 ? 'bg-white dark:bg-slate-700 shadow-sm text-teal-500' : 'text-gray-500'}`}>5м</button>
-            </div>
-
-            {/* Зона Радио с каруселью станций */}
-            <div className="bg-black/5 dark:bg-white/5 rounded-2xl p-4 border border-black/5 dark:border-white/5">
-               
-               <div className="flex items-center justify-between mb-3 gap-2">
-                  {/* Переключатель станций */}
-                  <div className="flex items-center gap-1 flex-1 bg-white/40 dark:bg-slate-800/40 rounded-xl p-1.5 shadow-inner">
-                    <button onClick={prevStation} className="p-1 text-gray-500 hover:text-gray-800 dark:hover:text-white transition-colors rounded-lg hover:bg-white/50 dark:hover:bg-slate-700">
-                      <ChevronLeft size={18}/>
-                    </button>
+              <div className={`fixed bottom-6 right-6 sm:bottom-8 sm:right-8 z-[200] flex flex-col items-end transition-all duration-500 ${expandedPanel ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
+                 
+                 {/* РАСШИРЕННАЯ ПАНЕЛЬ ФОКУСА */}
+                 <div className={`mb-4 w-[320px] sm:w-[360px] bg-white/70 dark:bg-slate-900/80 backdrop-blur-3xl border border-white/60 dark:border-slate-700/60 shadow-[0_20px_50px_rgba(0,0,0,0.2)] rounded-3xl p-6 transition-all duration-500 origin-bottom-right ${isTimerExpanded ? 'scale-100 opacity-100 translate-y-0' : 'scale-90 opacity-0 pointer-events-none translate-y-10'}`}>
                     
-                    <div className="flex flex-col flex-1 items-center justify-center min-w-[100px] select-none text-center">
-                      <span className="text-[13px] font-bold text-gray-800 dark:text-slate-200 leading-tight truncate w-full px-1">{RADIO_STATIONS[stationIndex].name}</span>
-                      <span className="text-[9px] text-gray-500 font-medium uppercase tracking-wider truncate w-full px-1">{RADIO_STATIONS[stationIndex].desc}</span>
+                    {/* Шапка панели */}
+                    <div className="flex justify-between items-center mb-6">
+                       <h3 className="font-bold flex items-center gap-2 text-gray-800 dark:text-slate-100">
+                         <Target size={18} className="text-blue-500"/> Focus Mode
+                       </h3>
+                       <button onClick={() => setIsTimerExpanded(false)} className="text-gray-400 hover:text-gray-800 dark:hover:text-white transition-colors"><X size={20}/></button>
                     </div>
+
+                    {/* Зона Таймера */}
+                    <div className="flex flex-col items-center mb-6 relative">
+                       <div className={`text-7xl font-mono tracking-tighter font-light mb-6 transition-colors ${timerMode === 'work' ? 'text-gray-800 dark:text-white' : 'text-teal-500'}`}>
+                         {formatTime(timerTime)}
+                       </div>
+                       
+                       {/* Кнопки управления таймером */}
+                       <div className="flex items-center gap-4">
+                         <button onClick={() => { setTimerTime(timerMode === 'work' ? 25*60 : 5*60); setIsTimerActive(false); }} className="w-12 h-12 rounded-full bg-black/5 dark:bg-white/10 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-black/10 transition-colors">
+                            <RotateCcw size={20} />
+                         </button>
+                         <button onClick={toggleTimer} className={`w-16 h-16 rounded-full shadow-lg flex items-center justify-center text-white transition-transform active:scale-95 ${timerMode === 'work' ? 'bg-blue-600 hover:bg-blue-500' : 'bg-teal-500 hover:bg-teal-400'}`}>
+                            {isTimerActive ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" className="ml-1" />}
+                         </button>
+                         <button onClick={() => setTimerMode(timerMode === 'work' ? 'break' : 'work')} className="w-12 h-12 rounded-full bg-black/5 dark:bg-white/10 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-black/10 transition-colors" title="Сменить режим">
+                            {timerMode === 'work' ? <Coffee size={20} /> : <Brain size={20} />}
+                         </button>
+                       </div>
+                    </div>
+
+                    {/* Выбор времени (Пресеты) */}
+                    <div className="flex bg-black/5 dark:bg-white/5 p-1 rounded-2xl mb-6">
+                      <button onClick={() => setTimerPreset(15, 'work')} className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors ${timerTime === 15*60 ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-gray-500'}`}>15м</button>
+                      <button onClick={() => setTimerPreset(25, 'work')} className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors ${timerTime === 25*60 ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-gray-500'}`}>25м</button>
+                      <button onClick={() => setTimerPreset(40, 'work')} className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors ${timerTime === 40*60 ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-gray-500'}`}>40м</button>
+                      <div className="w-[1px] bg-black/10 dark:bg-white/10 mx-1 my-1"></div>
+                      <button onClick={() => setTimerPreset(5, 'break')} className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors ${timerTime === 5*60 ? 'bg-white dark:bg-slate-700 shadow-sm text-teal-500' : 'text-gray-500'}`}>5м</button>
+                    </div>
+
+                    {/* Зона Радио с каруселью станций */}
+                    <div className="bg-black/5 dark:bg-white/5 rounded-2xl p-4 border border-black/5 dark:border-white/5">
+                       
+                       <div className="flex items-center justify-between mb-3 gap-2">
+                          {/* Переключатель станций */}
+                          <div className="flex items-center gap-1 flex-1 bg-white/40 dark:bg-slate-800/40 rounded-xl p-1.5 shadow-inner">
+                            <button onClick={prevStation} className="p-1 text-gray-500 hover:text-gray-800 dark:hover:text-white transition-colors rounded-lg hover:bg-white/50 dark:hover:bg-slate-700">
+                              <ChevronLeft size={18}/>
+                            </button>
+                            
+                            <div className="flex flex-col flex-1 items-center justify-center min-w-[100px] select-none text-center">
+                              <span className="text-[13px] font-bold text-gray-800 dark:text-slate-200 leading-tight truncate w-full px-1">{RADIO_STATIONS[stationIndex].name}</span>
+                              <span className="text-[9px] text-gray-500 font-medium uppercase tracking-wider truncate w-full px-1">{RADIO_STATIONS[stationIndex].desc}</span>
+                            </div>
+                            
+                            <button onClick={nextStation} className="p-1 text-gray-500 hover:text-gray-800 dark:hover:text-white transition-colors rounded-lg hover:bg-white/50 dark:hover:bg-slate-700">
+                              <ChevronRight size={18}/>
+                            </button>
+                          </div>
+                          
+                          {/* Кнопка Play/Pause радио */}
+                          <button onClick={() => toggleRadio()} className={`w-11 h-11 rounded-xl flex-shrink-0 flex items-center justify-center transition-all ${isRadioPlaying ? 'bg-purple-500 text-white shadow-[0_0_15px_rgba(168,85,247,0.4)]' : 'bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 shadow-sm hover:scale-105'}`}>
+                             {isRadioPlaying ? <Pause size={18} fill="currentColor"/> : <Play size={18} fill="currentColor" className="ml-1"/>}
+                          </button>
+                       </div>
+                       
+                       {/* Ползунок громкости */}
+                       <div className="flex items-center gap-3 px-2 pt-1">
+                         <VolumeX size={14} className="text-gray-400" />
+                         <input 
+                           type="range" min="0" max="1" step="0.05" 
+                           value={radioVolume} 
+                           onChange={(e) => setRadioVolume(parseFloat(e.target.value))}
+                           className="flex-1 h-1.5 bg-gray-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-purple-500"
+                         />
+                         <Volume2 size={14} className="text-gray-400" />
+                       </div>
+                    </div>
+
+                 </div>
+
+                 {/* СВЕРНУТАЯ КНОПКА (MINI PLAYER) */}
+                 <button 
+                   onClick={() => setIsTimerExpanded(!isTimerExpanded)} 
+                   className={`h-14 bg-white/90 dark:bg-slate-800/90 backdrop-blur-xl border border-white/50 dark:border-slate-600/50 shadow-2xl rounded-full flex items-center justify-center hover:scale-105 transition-all active:scale-95 px-5 gap-3 ${isTimerExpanded ? 'opacity-0 scale-90 pointer-events-none absolute' : 'opacity-100 scale-100 relative'}`}
+                 >
+                    {/* Если играет радио - показываем анимацию волн */}
+                    {isRadioPlaying ? (
+                      <div className="flex items-end gap-1 h-4 mr-1">
+                        <div className="w-1 bg-purple-500 rounded-t-sm animate-wave"></div>
+                        <div className="w-1 bg-purple-500 rounded-t-sm animate-wave"></div>
+                        <div className="w-1 bg-purple-500 rounded-t-sm animate-wave"></div>
+                        <div className="w-1 bg-purple-500 rounded-t-sm animate-wave"></div>
+                      </div>
+                    ) : (
+                      <Timer size={20} className={isTimerActive ? (timerMode === 'work' ? 'text-blue-500' : 'text-teal-500') : 'text-gray-400'} />
+                    )}
                     
-                    <button onClick={nextStation} className="p-1 text-gray-500 hover:text-gray-800 dark:hover:text-white transition-colors rounded-lg hover:bg-white/50 dark:hover:bg-slate-700">
-                      <ChevronRight size={18}/>
-                    </button>
-                  </div>
-                  
-                  {/* Кнопка Play/Pause радио */}
-                  <button onClick={() => toggleRadio()} className={`w-11 h-11 rounded-xl flex-shrink-0 flex items-center justify-center transition-all ${isRadioPlaying ? 'bg-purple-500 text-white shadow-[0_0_15px_rgba(168,85,247,0.4)]' : 'bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 shadow-sm hover:scale-105'}`}>
-                     {isRadioPlaying ? <Pause size={18} fill="currentColor"/> : <Play size={18} fill="currentColor" className="ml-1"/>}
-                  </button>
-               </div>
-               
-               {/* Ползунок громкости */}
-               <div className="flex items-center gap-3 px-2 pt-1">
-                 <VolumeX size={14} className="text-gray-400" />
-                 <input 
-                   type="range" min="0" max="1" step="0.05" 
-                   value={radioVolume} 
-                   onChange={(e) => setRadioVolume(parseFloat(e.target.value))}
-                   className="flex-1 h-1.5 bg-gray-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-purple-500"
-                 />
-                 <Volume2 size={14} className="text-gray-400" />
-               </div>
-            </div>
-
-         </div>
-
-         {/* СВЕРНУТАЯ КНОПКА (MINI PLAYER) */}
-         <button 
-           onClick={() => setIsTimerExpanded(!isTimerExpanded)} 
-           className={`h-14 bg-white/90 dark:bg-slate-800/90 backdrop-blur-xl border border-white/50 dark:border-slate-600/50 shadow-2xl rounded-full flex items-center justify-center hover:scale-105 transition-all active:scale-95 px-5 gap-3 ${isTimerExpanded ? 'opacity-0 scale-90 pointer-events-none absolute' : 'opacity-100 scale-100 relative'}`}
-         >
-            {/* Если играет радио - показываем анимацию волн */}
-            {isRadioPlaying ? (
-              <div className="flex items-end gap-1 h-4 mr-1">
-                <div className="w-1 bg-purple-500 rounded-t-sm animate-wave"></div>
-                <div className="w-1 bg-purple-500 rounded-t-sm animate-wave"></div>
-                <div className="w-1 bg-purple-500 rounded-t-sm animate-wave"></div>
-                <div className="w-1 bg-purple-500 rounded-t-sm animate-wave"></div>
+                    <span className={`font-mono font-bold text-lg tracking-wider ${isTimerActive ? (timerMode === 'work' ? 'text-blue-600 dark:text-blue-400' : 'text-teal-600 dark:text-teal-400') : 'text-gray-600 dark:text-gray-300'}`}>
+                      {formatTime(timerTime)}
+                    </span>
+                 </button>
               </div>
-            ) : (
-              <Timer size={20} className={isTimerActive ? (timerMode === 'work' ? 'text-blue-500' : 'text-teal-500') : 'text-gray-400'} />
-            )}
-            
-            <span className={`font-mono font-bold text-lg tracking-wider ${isTimerActive ? (timerMode === 'work' ? 'text-blue-600 dark:text-blue-400' : 'text-teal-600 dark:text-teal-400') : 'text-gray-600 dark:text-gray-300'}`}>
-              {formatTime(timerTime)}
-            </span>
-         </button>
-      </div>
 
-    </div>
-  );
-}
+            </div>
+          );
+        }
+
+        // Рендеринг приложения
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
