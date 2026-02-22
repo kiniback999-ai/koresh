@@ -5,26 +5,52 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Liquid Brain | Твой второй мозг</title>
     
-    <!-- Tailwind CSS (Подтягивает стили на лету) -->
+    <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = { darkMode: 'class' };
     </script>
 
-    <!-- React и ReactDOM (Основа приложения) -->
+    <!-- React и ReactDOM -->
     <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
     <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
     
+    <!-- ФИКС ДЛЯ ПЕСОЧНИЦЫ: Перехватываем require для корректной работы UMD модулей -->
+    <script>
+        window._sandboxRequire = window.require;
+        window.require = function(moduleName) {
+            if (moduleName === 'react') return window.React;
+            if (window._sandboxRequire) return window._sandboxRequire(moduleName);
+            return null;
+        };
+    </script>
+
     <!-- Иконки Lucide -->
-    <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://unpkg.com/lucide-react@0.344.0/dist/umd/lucide-react.min.js"></script>
 
-    <!-- Firebase (Совместимая UMD-версия для работы в браузере) -->
+    <!-- Восстанавливаем среду и извлекаем иконки, если они попали в module.exports -->
+    <script>
+        window.require = window._sandboxRequire;
+        
+        if (typeof module !== 'undefined' && module.exports && module.exports.CheckCircle2) {
+            window.lucideReact = module.exports;
+        } else if (typeof exports !== 'undefined' && exports && exports.CheckCircle2) {
+            window.lucideReact = exports;
+        }
+        
+        // Предохранитель от падения
+        if (!window.lucideReact) {
+            window.lucideReact = {};
+            console.warn("Lucide React не загрузился корректно.");
+        }
+    </script>
+
+    <!-- Firebase (Совместимая UMD-версия для браузера) -->
     <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 
-    <!-- Babel (Транслятор React/JSX кода для браузера) -->
+    <!-- Babel (Транслятор React/JSX) -->
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
     <style>
@@ -77,8 +103,7 @@
         const db = firebase.firestore();
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
 
-        // Создаем обертки (wrappers) для функций Firebase, 
-        // чтобы код приложения работал точно так же, как и при сборщике Vite
+        // Создаем обертки (wrappers) для функций Firebase
         const signInAnonymously = (a) => a.signInAnonymously();
         const signInWithCustomToken = (a, t) => a.signInWithCustomToken(t);
         const onAuthStateChanged = (a, cb) => a.onAuthStateChanged(cb);
